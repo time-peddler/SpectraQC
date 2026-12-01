@@ -13,6 +13,7 @@ import com.example.model.SectionType
 import com.example.model.TemplateFieldDef
 import com.example.model.TemplatePresets
 import com.example.model.TemplateSchemaConfig
+import com.example.model.WorkOrderRecord
 import com.example.util.ReportExporter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -333,6 +334,78 @@ class InspectionLogicTest {
 
             val drawing1 = entries["xl/drawings/drawing1.xml"]!!.toString(Charsets.UTF_8)
             assertTrue(drawing1.contains("<a:blip r:embed=\"rId1\"/>"))
+        } finally {
+            tempPhoto.delete()
+        }
+    }
+
+    @Test
+    fun workOrderScopedExportIncludesOrderHeaderAndOnlyEmbedsPhotographedParts() {
+        val tempPhoto = File.createTempFile("spectra_wo_test_", ".jpg")
+        try {
+            tempPhoto.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+
+            val workOrder = WorkOrderRecord(
+                id = "wo_1",
+                orderNumber = "WO-20261201-01",
+                customerName = "宝钢二期",
+                inspectorName = "张工"
+            )
+            val meta = InspectionReportMeta(processName = "炼铁工序", docTitle = "设备材质表")
+            val fileName = ReportExporter.defaultXlsxFileName(meta, workOrder)
+            assertTrue("Filename should start with work order number", fileName.startsWith("WO-20261201-01_"))
+
+            val eq = EquipmentRecord(
+                id = "eq_wo_1",
+                workOrderId = workOrder.id,
+                sequenceNo = 1L,
+                tagNumber = "11XV-2001A",
+                equipmentName = "切断O型球阀",
+                sectionType = SectionType.EQUIPMENT.name
+            )
+            val photographedPart = ComponentInspection(
+                id = "p_1",
+                equipmentId = eq.id,
+                codeNumber = "1.1.1",
+                componentGroup = "阀体",
+                partName = "阀腔",
+                status = PartStatus.VERIFIED.name,
+                photoPath = tempPhoto.absolutePath,
+                elements = mapOf("Fe" to 71.2)
+            )
+            val unphotographedNextPart = ComponentInspection(
+                id = "p_2",
+                equipmentId = eq.id,
+                codeNumber = "1.1.2",
+                componentGroup = "阀体",
+                partName = "阀体",
+                status = PartStatus.VERIFIED.name,
+                photoPath = "",
+                elements = mapOf("Fe" to 70.8)
+            )
+
+            val xlsxBytes = ReportExporter.buildTemplateXlsxBytes(
+                meta = meta,
+                items = listOf(eq to listOf(photographedPart, unphotographedNextPart)),
+                workOrder = workOrder
+            )
+            val entries = mutableMapOf<String, ByteArray>()
+            ZipInputStream(ByteArrayInputStream(xlsxBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    entries[entry.name] = zis.readBytes()
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            val sheet1 = entries["xl/worksheets/sheet1.xml"]!!.toString(Charsets.UTF_8)
+            assertTrue("Sheet1 should include work order header", sheet1.contains("工单号：WO-20261201-01"))
+            assertTrue("Sheet1 should include customer name", sheet1.contains("客户/项目：宝钢二期"))
+            assertTrue("Sheet1 should include inspector name", sheet1.contains("质检员：张工"))
+            assertTrue("Unphotographed part row should display 未拍照", sheet1.contains("<t>未拍照</t>"))
+            assertTrue("First part photo should be embedded", entries.containsKey("xl/media/image1.jpg"))
+            assertFalse("Unphotographed next part must NOT embed a second photo", entries.containsKey("xl/media/image2.jpg"))
         } finally {
             tempPhoto.delete()
         }

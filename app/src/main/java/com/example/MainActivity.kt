@@ -108,10 +108,14 @@ fun SpectraQcApp() {
     )
 
     val metaState by viewModel.metaState.collectAsStateWithLifecycle()
+    val workOrdersState by viewModel.workOrdersState.collectAsStateWithLifecycle()
+    val activeWorkOrderId by viewModel.activeWorkOrderId.collectAsStateWithLifecycle()
+    val allEquipments by viewModel.allEquipmentsState.collectAsStateWithLifecycle()
     val templateConfig by viewModel.templateConfigState.collectAsStateWithLifecycle()
     val candidatesByField by viewModel.candidatesByFieldState.collectAsStateWithLifecycle()
     val equipmentsState by viewModel.equipmentsState.collectAsStateWithLifecycle()
     val partsState by viewModel.partsState.collectAsStateWithLifecycle()
+    val reportWorkOrderId by viewModel.reportWorkOrderId.collectAsStateWithLifecycle()
     val reportDataState by viewModel.reportDataState.collectAsStateWithLifecycle()
     val ocrState by viewModel.ocrState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -239,10 +243,23 @@ fun SpectraQcApp() {
                         composable(ROUTE_EQUIPMENTS) {
                             HomeEquipmentListScreen(
                                 metaState = metaState,
+                                workOrdersState = workOrdersState,
+                                activeWorkOrderId = activeWorkOrderId,
+                                allEquipments = allEquipments,
                                 equipmentsState = equipmentsState,
                                 templateConfig = templateConfig,
                                 candidatesByField = candidatesByField,
                                 isSaving = isSaving,
+                                onSelectWorkOrder = { orderId -> viewModel.selectWorkOrder(orderId) },
+                                onCreateWorkOrder = { orderNo, customer, inspector, notes, onDone ->
+                                    viewModel.createWorkOrder(orderNo, customer, inspector, notes) {
+                                        onDone()
+                                    }
+                                },
+                                onUpdateWorkOrder = { order, onDone ->
+                                    viewModel.updateWorkOrder(order, onDone)
+                                },
+                                onDeleteWorkOrder = { orderId -> viewModel.deleteWorkOrder(orderId) },
                                 onOpenEquipment = { eq ->
                                     viewModel.selectEquipment(eq.id)
                                     navController.navigate("equipment_parts/${eq.id}")
@@ -252,9 +269,9 @@ fun SpectraQcApp() {
                                 },
                                 onSaveMeta = { meta, onComplete -> viewModel.saveMeta(meta, onComplete) },
                                 onDeleteCandidate = { fieldKey, value -> viewModel.deleteCandidate(fieldKey, value) },
-                                onCreateEquipment = { seq, tag, name, spec, sys, sec, loc, infra, tpl, custom, onDone ->
+                                onCreateEquipment = { workOrderId, seq, tag, name, spec, sys, sec, loc, infra, tpl, custom, onDone ->
                                     viewModel.createEquipment(
-                                        seq, tag, name, spec, sys, sec, loc, infra, tpl, custom
+                                        workOrderId, seq, tag, name, spec, sys, sec, loc, infra, tpl, custom
                                     ) { newEqId ->
                                         onDone(newEqId)
                                         navController.navigate("equipment_parts/$newEqId")
@@ -271,10 +288,16 @@ fun SpectraQcApp() {
                         }
 
                         composable(ROUTE_REPORT) {
+                            val workOrdersList = (workOrdersState as? UiState.Success)?.data.orEmpty()
                             StructuredReportScreen(
                                 metaState = metaState,
+                                workOrders = workOrdersList,
+                                allEquipments = allEquipments,
+                                activeWorkOrderId = activeWorkOrderId,
+                                selectedReportWorkOrderId = reportWorkOrderId,
                                 reportDataState = reportDataState,
                                 templateConfig = templateConfig,
+                                onSelectReportWorkOrder = { orderId -> viewModel.selectReportWorkOrder(orderId) },
                                 onRefresh = { viewModel.loadStructuredReport() },
                                 onOpenTemplateMaintenance = {
                                     navController.navigate(ROUTE_TEMPLATE_MAINTENANCE)
@@ -306,8 +329,7 @@ fun SpectraQcApp() {
                             LaunchedEffect(equipmentId) {
                                 viewModel.selectEquipment(equipmentId)
                             }
-                            val equipments = (equipmentsState as? UiState.Success)?.data.orEmpty()
-                            val activeEq = equipments.firstOrNull { it.id == equipmentId }
+                            val activeEq = allEquipments.firstOrNull { it.id == equipmentId }
 
                             EquipmentPartsScreen(
                                 equipment = activeEq,
@@ -317,6 +339,7 @@ fun SpectraQcApp() {
                                 isSaving = isSaving,
                                 onBack = { navController.popBackStack() },
                                 onOpenPart = { part ->
+                                    viewModel.resetOcrState()
                                     navController.navigate("part_inspect/$equipmentId/${part.id}")
                                 },
                                 onAddCustomPart = { code, group, name, qty, sys ->
@@ -351,8 +374,7 @@ fun SpectraQcApp() {
                             LaunchedEffect(equipmentId) {
                                 viewModel.selectEquipment(equipmentId)
                             }
-                            val equipments = (equipmentsState as? UiState.Success)?.data.orEmpty()
-                            val activeEq = equipments.firstOrNull { it.id == equipmentId }
+                            val activeEq = allEquipments.firstOrNull { it.id == equipmentId }
                             val allParts = (partsState as? UiState.Success)?.data.orEmpty()
                             val activePart = allParts.firstOrNull { it.id == partId }
 
@@ -364,8 +386,12 @@ fun SpectraQcApp() {
                                 candidatesByField = candidatesByField,
                                 ocrState = ocrState,
                                 isSaving = isSaving,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    viewModel.resetOcrState()
+                                    navController.popBackStack()
+                                },
                                 onSelectPart = { targetPart ->
+                                    viewModel.resetOcrState()
                                     navController.navigate("part_inspect/$equipmentId/${targetPart.id}") {
                                         popUpTo("equipment_parts/$equipmentId") { inclusive = false }
                                     }
@@ -388,6 +414,7 @@ fun SpectraQcApp() {
                                         updatedPart = updatedPart,
                                         allParts = allParts
                                     ) {
+                                        viewModel.resetOcrState()
                                         if (goToNext) {
                                             val updatedList = allParts.map {
                                                 if (it.id == updatedPart.id) updatedPart else it

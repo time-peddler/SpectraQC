@@ -6,6 +6,7 @@ import com.example.data.local.FieldCandidateEntity
 import com.example.data.local.InspectionDao
 import com.example.data.local.ReportMetaEntity
 import com.example.data.local.TemplateConfigEntity
+import com.example.data.local.WorkOrderEntity
 import com.example.model.ComponentInspection
 import com.example.model.DefaultFieldCandidates
 import com.example.model.EquipmentRecord
@@ -17,6 +18,7 @@ import com.example.model.SectionType
 import com.example.model.TemplateFieldDef
 import com.example.model.TemplatePresets
 import com.example.model.TemplateSchemaConfig
+import com.example.model.WorkOrderRecord
 import com.example.util.PhotoStorageHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -202,13 +204,94 @@ class InspectionRepository(
         runCatching { dao.deleteCandidate(fieldKey, value) }
     }
 
+    fun observeWorkOrders(): Flow<List<WorkOrderRecord>> =
+        dao.observeWorkOrders().map { list -> list.map { it.toDomain() } }
+
+    suspend fun createWorkOrder(
+        orderNumber: String,
+        customerName: String = "",
+        inspectorName: String = "",
+        notes: String = ""
+    ): Result<WorkOrderRecord> {
+        return try {
+            val cleanOrder = orderNumber.trim()
+            require(cleanOrder.isNotEmpty()) { "工单号不能为空" }
+            val existing = dao.findWorkOrderByNumber(cleanOrder)
+            if (existing != null) {
+                return Result.failure(IllegalArgumentException("工单号「$cleanOrder」已存在，请直接切换或更换工单号"))
+            }
+            val now = System.currentTimeMillis()
+            val entity = WorkOrderEntity(
+                id = UUID.randomUUID().toString(),
+                orderNumber = cleanOrder,
+                customerName = customerName.trim(),
+                inspectorName = inspectorName.trim(),
+                notes = notes.trim(),
+                createdAt = now,
+                updatedAt = now
+            )
+            dao.insertWorkOrder(entity)
+            Result.success(entity.toDomain())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWorkOrder(workOrder: WorkOrderRecord): Result<Unit> {
+        return try {
+            val cleanOrder = workOrder.orderNumber.trim()
+            require(cleanOrder.isNotEmpty()) { "工单号不能为空" }
+            val duplicate = dao.findWorkOrderByNumber(cleanOrder)
+            if (duplicate != null && duplicate.id != workOrder.id) {
+                return Result.failure(IllegalArgumentException("工单号「$cleanOrder」已被其他工单使用"))
+            }
+            val updated = workOrder.copy(
+                orderNumber = cleanOrder,
+                customerName = workOrder.customerName.trim(),
+                inspectorName = workOrder.inspectorName.trim(),
+                notes = workOrder.notes.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateWorkOrder(WorkOrderEntity.fromDomain(updated))
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWorkOrder(workOrderId: String): Result<Unit> {
+        return try {
+            val equipments = dao.getEquipmentsByWorkOrderOnce(workOrderId)
+            val photoPaths = equipments.flatMap { eq ->
+                dao.getPartsForEquipmentOnce(eq.id).mapNotNull { part ->
+                    part.photoPath.takeIf { it.isNotBlank() }
+                }
+            }
+            dao.deleteWorkOrderCascade(workOrderId)
+            photoPaths.forEach { PhotoStorageHelper.deletePhotoIfOwned(it) }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun observeEquipments(): Flow<List<EquipmentRecord>> =
         dao.observeEquipments().map { list -> list.map { it.toDomain() } }
+
+    fun observeEquipmentsByWorkOrder(workOrderId: String): Flow<List<EquipmentRecord>> =
+        dao.observeEquipmentsByWorkOrder(workOrderId).map { list -> list.map { it.toDomain() } }
 
     fun observeParts(equipmentId: String): Flow<List<ComponentInspection>> =
         dao.observeParts(equipmentId).map { list -> list.map { it.toDomain() } }
 
     suspend fun createEquipmentWithTemplate(
+        workOrderId: String,
         sequenceNo: Long,
         tagNumber: String,
         equipmentName: String,
@@ -221,6 +304,8 @@ class InspectionRepository(
         customFields: Map<String, String> = emptyMap()
     ): Result<String> {
         return try {
+            val cleanWorkOrderId = workOrderId.trim()
+            require(cleanWorkOrderId.isNotEmpty()) { "请先创建或选择作业工单" }
             val cleanTag = tagNumber.trim()
             val cleanName = equipmentName.trim()
             require(cleanTag.isNotEmpty()) { "设备位号不能为空" }
@@ -236,6 +321,7 @@ class InspectionRepository(
 
             val eqEntity = EquipmentEntity(
                 id = eqId,
+                workOrderId = cleanWorkOrderId,
                 sequenceNo = sequenceNo.coerceIn(1L, 10000L),
                 tagNumber = cleanTag,
                 equipmentName = cleanName,
@@ -291,6 +377,7 @@ class InspectionRepository(
             }
 
             dao.insertEquipmentWithParts(eqEntity, partEntities)
+            dao.touchWorkOrder(cleanWorkOrderId, now)
 
             // Save values to repeatable waterfall candidate history
             recordCandidateValue(TemplateSchemaConfig.KEY_EQ_NAME, cleanName)
@@ -326,6 +413,7 @@ class InspectionRepository(
 
             val eqEntity = EquipmentEntity(
                 id = newEqId,
+                workOrderId = source.workOrderId,
                 sequenceNo = newSequenceNo.coerceIn(1L, 10000L),
                 tagNumber = cleanTag,
                 equipmentName = source.equipmentName,
@@ -380,6 +468,7 @@ class InspectionRepository(
             }
 
             dao.insertEquipmentWithParts(eqEntity, clonedParts)
+            dao.touchWorkOrder(source.workOrderId, now)
             recordCandidateValue(TemplateSchemaConfig.KEY_EQ_SPEC, resolvedSpec)
             Result.success(newEqId)
         } catch (e: CancellationException) {
@@ -554,10 +643,23 @@ class InspectionRepository(
         }
     }
 
-    suspend fun fetchAllEquipmentsWithParts(): Result<List<Pair<EquipmentRecord, List<ComponentInspection>>>> {
+    suspend fun fetchAllEquipmentsWithParts(): Result<List<Pair<EquipmentRecord, List<ComponentInspection>>>> =
+        fetchEquipmentsWithPartsByWorkOrder(null)
+
+    suspend fun fetchEquipmentsWithPartsByWorkOrder(
+        workOrderId: String?
+    ): Result<List<Pair<EquipmentRecord, List<ComponentInspection>>>> {
         return try {
-            val equipments = dao.getAllEquipmentsOnce().map { it.toDomain() }
-            val partsByEq = dao.getAllPartsOnce().map { it.toDomain() }.groupBy { it.equipmentId }
+            val equipments = if (workOrderId.isNullOrBlank()) {
+                dao.getAllEquipmentsOnce().map { it.toDomain() }
+            } else {
+                dao.getEquipmentsByWorkOrderOnce(workOrderId).map { it.toDomain() }
+            }
+            val eqIds = equipments.map { it.id }.toSet()
+            val partsByEq = dao.getAllPartsOnce()
+                .map { it.toDomain() }
+                .filter { it.equipmentId in eqIds }
+                .groupBy { it.equipmentId }
             val result = equipments.map { eq ->
                 eq to partsByEq[eq.id].orEmpty().sortedBy { it.sortOrder }
             }

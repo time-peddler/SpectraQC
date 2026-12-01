@@ -170,29 +170,39 @@ fun PartInspectionScreen(
         }
     }
 
-    LaunchedEffect(part.id) {
-        onResetOcr()
+    // Only accept OCR state belonging to THIS part.id so saving & advancing never leaks the previous part's photo/values!
+    val partOcrState: OcrUiState = when (ocrState) {
+        is OcrUiState.Analyzing -> if (ocrState.partId == part.id) ocrState else OcrUiState.Idle
+        is OcrUiState.Recognized -> if (ocrState.partId == part.id) ocrState else OcrUiState.Idle
+        is OcrUiState.Error -> if (ocrState.partId == part.id) ocrState else OcrUiState.Idle
+        is OcrUiState.Idle -> OcrUiState.Idle
     }
 
-    // Keep photo path synchronized with Room updates even across immediate back navigation
-    LaunchedEffect(part.photoPath) {
+    LaunchedEffect(part.id) {
+        if (partOcrState is OcrUiState.Idle && ocrState !is OcrUiState.Idle) {
+            onResetOcr()
+        }
+    }
+
+    // Keep photo path synchronized with Room updates for THIS specific part.id
+    LaunchedEffect(part.id, part.photoPath) {
         if (part.photoPath.isNotBlank() && savedPhotoPath.isBlank()) {
             savedPhotoPath = part.photoPath
         }
     }
 
-    // Apply offline OCR results & persisted photo path
-    LaunchedEffect(ocrState, part.id) {
-        when (ocrState) {
+    // Apply offline OCR results & persisted photo path ONLY when matching this part.id
+    LaunchedEffect(partOcrState, part.id) {
+        when (partOcrState) {
             is OcrUiState.Analyzing -> {
-                if (ocrState.savedPhotoPath.isNotBlank()) {
-                    savedPhotoPath = ocrState.savedPhotoPath
+                if (partOcrState.savedPhotoPath.isNotBlank()) {
+                    savedPhotoPath = partOcrState.savedPhotoPath
                 }
             }
             is OcrUiState.Recognized -> {
-                val res = ocrState.result
-                if (ocrState.savedPhotoPath.isNotBlank()) {
-                    savedPhotoPath = ocrState.savedPhotoPath
+                val res = partOcrState.result
+                if (partOcrState.savedPhotoPath.isNotBlank()) {
+                    savedPhotoPath = partOcrState.savedPhotoPath
                 }
                 materialType = res.materialType
                 status = if (res.materialType == "非金属") PartStatus.NON_METAL else PartStatus.VERIFIED
@@ -212,8 +222,8 @@ fun PartInspectionScreen(
                 }
             }
             is OcrUiState.Error -> {
-                if (ocrState.savedPhotoPath.isNotBlank()) {
-                    savedPhotoPath = ocrState.savedPhotoPath
+                if (partOcrState.savedPhotoPath.isNotBlank()) {
+                    savedPhotoPath = partOcrState.savedPhotoPath
                 }
             }
             else -> Unit
@@ -271,7 +281,7 @@ fun PartInspectionScreen(
         String.format(Locale.US, "%.2f%%", cuZnTotal)
     }
 
-    val activePhotoModel: Any? = remember(savedPhotoPath, capturedImageUri) {
+    val activePhotoModel: Any? = remember(part.id, savedPhotoPath, capturedImageUri) {
         val file = savedPhotoPath.takeIf { it.isNotBlank() }?.let { File(it) }
         if (file != null && file.exists()) file else capturedImageUri
     }
@@ -579,7 +589,7 @@ fun PartInspectionScreen(
                                 }
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                when (ocrState) {
+                                when (partOcrState) {
                                     is OcrUiState.Analyzing -> {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -587,18 +597,18 @@ fun PartInspectionScreen(
                                         }
                                     }
                                     is OcrUiState.Recognized -> {
-                                        val ndSuffix = if (ocrState.result.ndElements.isNotEmpty()) {
-                                            " + ${ocrState.result.ndElements.size} 项 ND"
+                                        val ndSuffix = if (partOcrState.result.ndElements.isNotEmpty()) {
+                                            " + ${partOcrState.result.ndElements.size} 项 ND"
                                         } else {
                                             ""
                                         }
                                         Text(
-                                            text = "识别完成 · ${ocrState.result.elements.size} 项数值$ndSuffix（照片已留存）",
+                                            text = "识别完成 · ${partOcrState.result.elements.size} 项数值$ndSuffix（照片已留存）",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.secondary
                                         )
                                         Text(
-                                            text = ocrState.result.rawOcrSummary,
+                                            text = partOcrState.result.rawOcrSummary,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 3,
@@ -607,7 +617,7 @@ fun PartInspectionScreen(
                                     }
                                     is OcrUiState.Error -> {
                                         Text(
-                                            text = ocrState.message,
+                                            text = partOcrState.message,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.error
                                         )

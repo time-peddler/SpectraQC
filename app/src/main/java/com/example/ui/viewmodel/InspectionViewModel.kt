@@ -17,6 +17,7 @@ import com.example.model.PartStatus
 import com.example.model.SectionType
 import com.example.model.TemplateSchemaConfig
 import com.example.model.UiState
+import com.example.model.WorkOrderRecord
 import com.example.util.PhotoStorageHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -32,9 +34,9 @@ import kotlinx.coroutines.launch
 
 sealed interface OcrUiState {
     data object Idle : OcrUiState
-    data class Analyzing(val savedPhotoPath: String = "") : OcrUiState
-    data class Recognized(val result: SpectrometerOcrResult, val savedPhotoPath: String) : OcrUiState
-    data class Error(val message: String, val savedPhotoPath: String = "") : OcrUiState
+    data class Analyzing(val partId: String, val savedPhotoPath: String = "") : OcrUiState
+    data class Recognized(val partId: String, val result: SpectrometerOcrResult, val savedPhotoPath: String) : OcrUiState
+    data class Error(val partId: String, val message: String, val savedPhotoPath: String = "") : OcrUiState
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -68,9 +70,48 @@ class InspectionViewModel(
             initialValue = DefaultFieldCandidates.builtInByFieldKey
         )
 
-    val equipmentsState: StateFlow<UiState<List<EquipmentRecord>>> = repository.observeEquipments()
-        .map<List<EquipmentRecord>, UiState<List<EquipmentRecord>>> { UiState.Success(it) }
-        .catch { error -> emit(UiState.Error(error.message ?: "无法加载本地设备列表")) }
+    val workOrdersState: StateFlow<UiState<List<WorkOrderRecord>>> = repository.observeWorkOrders()
+        .map<List<WorkOrderRecord>, UiState<List<WorkOrderRecord>>> { UiState.Success(it) }
+        .catch { error -> emit(UiState.Error(error.message ?: "无法加载本地工单列表")) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    private val _selectedWorkOrderId = MutableStateFlow<String?>(null)
+
+    val activeWorkOrderId: StateFlow<String?> = combine(workOrdersState, _selectedWorkOrderId) { ordersUi, explicitId ->
+        val orders = (ordersUi as? UiState.Success)?.data.orEmpty()
+        when {
+            orders.isEmpty() -> null
+            explicitId != null && orders.any { it.id == explicitId } -> explicitId
+            else -> orders.first().id
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
+    val allEquipmentsState: StateFlow<List<EquipmentRecord>> = repository.observeEquipments()
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val equipmentsState: StateFlow<UiState<List<EquipmentRecord>>> = activeWorkOrderId
+        .flatMapLatest { workOrderId ->
+            if (workOrderId.isNullOrBlank()) {
+                flowOf(UiState.Success(emptyList()))
+            } else {
+                repository.observeEquipmentsByWorkOrder(workOrderId)
+                    .map<List<EquipmentRecord>, UiState<List<EquipmentRecord>>> { UiState.Success(it) }
+                    .catch { error -> emit(UiState.Error(error.message ?: "无法加载本地设备列表")) }
+            }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -99,6 +140,10 @@ class InspectionViewModel(
     private val _ocrState = MutableStateFlow<OcrUiState>(OcrUiState.Idle)
     val ocrState: StateFlow<OcrUiState> = _ocrState.asStateFlow()
 
+    /** null = 全部工单, non-null = specific WorkOrderRecord.id */
+    private val _reportWorkOrderId = MutableStateFlow<String?>(null)
+    val reportWorkOrderId: StateFlow<String?> = _reportWorkOrderId.asStateFlow()
+
     private val _reportDataState = MutableStateFlow<UiState<List<Pair<EquipmentRecord, List<ComponentInspection>>>>>(UiState.Loading)
     val reportDataState: StateFlow<UiState<List<Pair<EquipmentRecord, List<ComponentInspection>>>>> = _reportDataState.asStateFlow()
 
@@ -107,6 +152,65 @@ class InspectionViewModel(
 
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    fun selectWorkOrder(workOrderId: String?) {
+        _selectedWorkOrderId.value = workOrderId
+    }
+
+    fun createWorkOrder(
+        orderNumber: String,
+        customerName: String = "",
+        inspectorName: String = "",
+        notes: String = "",
+        onCreated: (WorkOrderRecord) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.createWorkOrder(orderNumber, customerName, inspectorName, notes)
+            _isSaving.value = false
+            result.onSuccess { created ->
+                _selectedWorkOrderId.value = created.id
+                _reportWorkOrderId.value = created.id
+                _statusMessage.value = "已创建工单 ${created.orderNumber}，可开始登记设备"
+                onCreated(created)
+            }.onFailure { e ->
+                _statusMessage.value = e.localizedMessage ?: "创建工单失败"
+            }
+        }
+    }
+
+    fun updateWorkOrder(workOrder: WorkOrderRecord, onUpdated: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.updateWorkOrder(workOrder)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "已更新工单 ${workOrder.orderNumber}"
+                onUpdated()
+            }.onFailure { e ->
+                _statusMessage.value = e.localizedMessage ?: "更新工单失败"
+            }
+        }
+    }
+
+    fun deleteWorkOrder(workOrderId: String) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.deleteWorkOrder(workOrderId)
+            _isSaving.value = false
+            result.onSuccess {
+                if (_selectedWorkOrderId.value == workOrderId) {
+                    _selectedWorkOrderId.value = null
+                }
+                if (_reportWorkOrderId.value == workOrderId) {
+                    _reportWorkOrderId.value = null
+                }
+                _statusMessage.value = "已删除工单及其关联设备与照片"
+            }.onFailure { e ->
+                _statusMessage.value = "删除工单失败：${e.localizedMessage ?: "请重试"}"
+            }
+        }
+    }
 
     fun selectEquipment(equipmentId: String?) {
         _selectedEquipmentId.value = equipmentId
@@ -182,6 +286,7 @@ class InspectionViewModel(
     }
 
     fun createEquipment(
+        workOrderId: String,
         sequenceNo: Long,
         tagNumber: String,
         equipmentName: String,
@@ -197,6 +302,7 @@ class InspectionViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             val result = repository.createEquipmentWithTemplate(
+                workOrderId = workOrderId,
                 sequenceNo = sequenceNo,
                 tagNumber = tagNumber,
                 equipmentName = equipmentName,
@@ -315,7 +421,7 @@ class InspectionViewModel(
         previousPhotoPath: String
     ) {
         viewModelScope.launch {
-            _ocrState.value = OcrUiState.Analyzing(previousPhotoPath)
+            _ocrState.value = OcrUiState.Analyzing(partId = partId, savedPhotoPath = previousPhotoPath)
             val persistRes = PhotoStorageHelper.persistInspectionPhoto(
                 context = context,
                 sourceUri = imageUri,
@@ -327,13 +433,13 @@ class InspectionViewModel(
             if (savedPath.isBlank()) {
                 val errMsg = persistRes.exceptionOrNull()?.localizedMessage ?: "照片保存到本地失败，请重新拍摄或选图"
                 _statusMessage.value = errMsg
-                _ocrState.value = OcrUiState.Error(message = errMsg, savedPhotoPath = previousPhotoPath)
+                _ocrState.value = OcrUiState.Error(partId = partId, message = errMsg, savedPhotoPath = previousPhotoPath)
                 return@launch
             }
 
             // Persist photoPath into Room immediately so exiting or switching parts never loses the photo
             repository.savePartPhoto(partId, savedPath)
-            _ocrState.value = OcrUiState.Analyzing(savedPath)
+            _ocrState.value = OcrUiState.Analyzing(partId = partId, savedPhotoPath = savedPath)
 
             val targetElements = templateConfigState.value.activeElementSymbols()
             val ocrRes = ocrRepository.recognizeSpectrometerPhoto(
@@ -344,9 +450,10 @@ class InspectionViewModel(
                 targetElements = targetElements
             )
             ocrRes.onSuccess { ocr ->
-                _ocrState.value = OcrUiState.Recognized(ocr, savedPath)
+                _ocrState.value = OcrUiState.Recognized(partId = partId, result = ocr, savedPhotoPath = savedPath)
             }.onFailure { e ->
                 _ocrState.value = OcrUiState.Error(
+                    partId = partId,
                     message = e.localizedMessage ?: "本地 OCR 识别失败，请重拍或手动录入",
                     savedPhotoPath = savedPath
                 )
@@ -371,6 +478,8 @@ class InspectionViewModel(
             )
             _isSaving.value = false
             result.onSuccess {
+                // Clear OCR state synchronously before switching to the next part so previous part's photo never leaks
+                _ocrState.value = OcrUiState.Idle
                 _statusMessage.value = "已本地保存 ${updatedPart.partName} 材质与照片"
                 onSaved()
             }.onFailure { e ->
@@ -379,10 +488,15 @@ class InspectionViewModel(
         }
     }
 
-    fun loadStructuredReport() {
+    fun selectReportWorkOrder(workOrderId: String?) {
+        _reportWorkOrderId.value = workOrderId
+        loadStructuredReport(workOrderId)
+    }
+
+    fun loadStructuredReport(workOrderId: String? = _reportWorkOrderId.value) {
         viewModelScope.launch {
             _reportDataState.value = UiState.Loading
-            val result = repository.fetchAllEquipmentsWithParts()
+            val result = repository.fetchEquipmentsWithPartsByWorkOrder(workOrderId)
             result.onSuccess { list ->
                 _reportDataState.value = UiState.Success(list)
             }.onFailure { e ->

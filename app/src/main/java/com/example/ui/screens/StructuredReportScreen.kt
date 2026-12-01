@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -73,6 +74,7 @@ import com.example.model.SectionType
 import com.example.model.TemplateFieldDef
 import com.example.model.TemplateSchemaConfig
 import com.example.model.UiState
+import com.example.model.WorkOrderRecord
 import com.example.util.ExportedXlsxResult
 import com.example.util.ReportExporter
 import com.example.util.XLSX_MIME_TYPE
@@ -88,8 +90,13 @@ private data class ReportFlatRow(
 @Composable
 fun StructuredReportScreen(
     metaState: UiState<InspectionReportMeta>,
+    workOrders: List<WorkOrderRecord>,
+    allEquipments: List<EquipmentRecord>,
+    activeWorkOrderId: String?,
+    selectedReportWorkOrderId: String?,
     reportDataState: UiState<List<Pair<EquipmentRecord, List<ComponentInspection>>>>,
     templateConfig: TemplateSchemaConfig,
+    onSelectReportWorkOrder: (String?) -> Unit,
     onRefresh: () -> Unit,
     onOpenTemplateMaintenance: () -> Unit,
     onExportNotice: (String) -> Unit,
@@ -99,10 +106,25 @@ fun StructuredReportScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var lastExported by remember { mutableStateOf<ExportedXlsxResult?>(null) }
     var previewPhotoFile by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var userExplicitlyChoseAll by remember { mutableStateOf(false) }
     val hScroll = rememberScrollState()
 
-    LaunchedEffect(Unit) {
-        onRefresh()
+    val selectedWorkOrder = remember(workOrders, selectedReportWorkOrderId) {
+        workOrders.firstOrNull { it.id == selectedReportWorkOrderId }
+    }
+    val equipmentCountByOrder = remember(allEquipments) {
+        allEquipments.groupingBy { it.workOrderId }.eachCount()
+    }
+
+    LaunchedEffect(workOrders, activeWorkOrderId) {
+        val validCurrent = selectedReportWorkOrderId != null && workOrders.any { it.id == selectedReportWorkOrderId }
+        if (!validCurrent && !userExplicitlyChoseAll && workOrders.isNotEmpty()) {
+            val defaultId = activeWorkOrderId?.takeIf { id -> workOrders.any { it.id == id } }
+                ?: workOrders.first().id
+            onSelectReportWorkOrder(defaultId)
+        } else {
+            onRefresh()
+        }
     }
 
     val meta = (metaState as? UiState.Success)?.data ?: InspectionReportMeta()
@@ -116,11 +138,11 @@ fun StructuredReportScreen(
         contract = ActivityResultContracts.CreateDocument(XLSX_MIME_TYPE)
     ) { uri ->
         if (uri != null) {
-            ReportExporter.writeXlsxToUri(context, uri, meta, dataItems, templateConfig)
+            ReportExporter.writeXlsxToUri(context, uri, meta, dataItems, templateConfig, selectedWorkOrder)
                 .onSuccess { photoCount ->
                     lastExported = ExportedXlsxResult(
                         uri = uri,
-                        fileName = ReportExporter.defaultXlsxFileName(meta),
+                        fileName = ReportExporter.defaultXlsxFileName(meta, selectedWorkOrder),
                         displayLocation = "已保存到您选择的文件夹（内含 $photoCount 张留存照片）",
                         embeddedPhotoCount = photoCount
                     )
@@ -149,11 +171,11 @@ fun StructuredReportScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    saveAsLauncher.launch(ReportExporter.defaultXlsxFileName(meta))
+                                    saveAsLauncher.launch(ReportExporter.defaultXlsxFileName(meta, selectedWorkOrder))
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .weight(0.4f)
+                                    .weight(0.38f)
                                     .height(48.dp)
                                     .testTag("save_as_xlsx_button")
                             ) {
@@ -164,27 +186,42 @@ fun StructuredReportScreen(
                             Button(
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                        ReportExporter.exportToDownloadsFolder(context, meta, dataItems, templateConfig)
+                                        ReportExporter.exportToDownloadsFolder(
+                                            context,
+                                            meta,
+                                            dataItems,
+                                            templateConfig,
+                                            selectedWorkOrder
+                                        )
                                             .onSuccess { exported ->
                                                 lastExported = exported
-                                                onExportNotice("已导出至「下载/SpectraQC」（嵌入 ${exported.embeddedPhotoCount} 张照片）")
+                                                val scopeLabel = selectedWorkOrder?.orderNumber?.let { "工单 $it " }.orEmpty()
+                                                onExportNotice("${scopeLabel}已导出至「下载/SpectraQC」（嵌入 ${exported.embeddedPhotoCount} 张照片）")
                                             }
                                             .onFailure { e ->
                                                 onExportNotice("导出失败：${e.localizedMessage}")
                                             }
                                     } else {
-                                        saveAsLauncher.launch(ReportExporter.defaultXlsxFileName(meta))
+                                        saveAsLauncher.launch(ReportExporter.defaultXlsxFileName(meta, selectedWorkOrder))
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .weight(0.6f)
+                                    .weight(0.62f)
                                     .height(48.dp)
                                     .testTag("one_tap_export_xlsx_button")
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("一键导出 XLSX 表格")
+                                Text(
+                                    text = if (selectedWorkOrder != null) {
+                                        "导出工单 ${selectedWorkOrder.orderNumber}"
+                                    } else {
+                                        "导出全部工单 XLSX"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -210,7 +247,11 @@ fun StructuredReportScreen(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "工序：${meta.processName} · 已按模板维护配置 ${activeElements.size} 元素列",
+                        text = if (selectedWorkOrder != null) {
+                            "工单：${selectedWorkOrder.orderNumber} · 工序：${meta.processName} · ${activeElements.size} 元素列"
+                        } else {
+                            "全部工单 · 工序：${meta.processName} · ${activeElements.size} 元素列"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -221,6 +262,68 @@ fun StructuredReportScreen(
                     }
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "刷新报表")
+                    }
+                }
+            }
+
+            if (workOrders.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Assignment,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "按工单筛选与导出",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            workOrders.forEach { order ->
+                                val count = equipmentCountByOrder[order.id] ?: 0
+                                FilterChip(
+                                    selected = selectedReportWorkOrderId == order.id,
+                                    onClick = {
+                                        userExplicitlyChoseAll = false
+                                        lastExported = null
+                                        onSelectReportWorkOrder(order.id)
+                                    },
+                                    label = { Text("${order.orderNumber} (${count}台)") },
+                                    modifier = Modifier.testTag("report_order_chip_${order.orderNumber}")
+                                )
+                            }
+                            if (workOrders.size > 1) {
+                                FilterChip(
+                                    selected = selectedReportWorkOrderId == null,
+                                    onClick = {
+                                        userExplicitlyChoseAll = true
+                                        lastExported = null
+                                        onSelectReportWorkOrder(null)
+                                    },
+                                    label = { Text("全部工单 (${allEquipments.size}台)") },
+                                    modifier = Modifier.testTag("report_order_chip_all")
+                                )
+                            }
+                        }
                     }
                 }
             }

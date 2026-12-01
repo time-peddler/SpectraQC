@@ -318,8 +318,23 @@ data class InspectionReportMeta(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+data class WorkOrderRecord(
+    val id: String = "",
+    val orderNumber: String = "",
+    val customerName: String = "",
+    val inspectorName: String = "",
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val DEFAULT_ID = "default_work_order"
+    }
+}
+
 data class EquipmentRecord(
     val id: String = "",
+    val workOrderId: String = WorkOrderRecord.DEFAULT_ID,
     val sequenceNo: Long = 1L,
     val tagNumber: String = "",
     val equipmentName: String = "",

@@ -8,6 +8,7 @@ import androidx.room.TypeConverter
 import com.example.model.ComponentInspection
 import com.example.model.EquipmentRecord
 import com.example.model.InspectionReportMeta
+import com.example.model.WorkOrderRecord
 import org.json.JSONObject
 
 class ElementMapConverter {
@@ -135,9 +136,49 @@ data class FieldCandidateEntity(
     val updatedAt: Long
 )
 
-@Entity(tableName = "equipments")
+@Entity(
+    tableName = "work_orders",
+    indices = [Index(value = ["orderNumber"])]
+)
+data class WorkOrderEntity(
+    @PrimaryKey val id: String,
+    val orderNumber: String,
+    val customerName: String = "",
+    val inspectorName: String = "",
+    val notes: String = "",
+    val createdAt: Long,
+    val updatedAt: Long
+) {
+    fun toDomain(): WorkOrderRecord = WorkOrderRecord(
+        id = id,
+        orderNumber = orderNumber,
+        customerName = customerName,
+        inspectorName = inspectorName,
+        notes = notes,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    companion object {
+        fun fromDomain(order: WorkOrderRecord): WorkOrderEntity = WorkOrderEntity(
+            id = order.id,
+            orderNumber = order.orderNumber,
+            customerName = order.customerName,
+            inspectorName = order.inspectorName,
+            notes = order.notes,
+            createdAt = order.createdAt,
+            updatedAt = order.updatedAt
+        )
+    }
+}
+
+@Entity(
+    tableName = "equipments",
+    indices = [Index(value = ["workOrderId"])]
+)
 data class EquipmentEntity(
     @PrimaryKey val id: String,
+    val workOrderId: String = WorkOrderRecord.DEFAULT_ID,
     val sequenceNo: Long,
     val tagNumber: String,
     val equipmentName: String,
@@ -155,6 +196,7 @@ data class EquipmentEntity(
 ) {
     fun toDomain(): EquipmentRecord = EquipmentRecord(
         id = id,
+        workOrderId = workOrderId,
         sequenceNo = sequenceNo,
         tagNumber = tagNumber,
         equipmentName = equipmentName,
@@ -174,6 +216,7 @@ data class EquipmentEntity(
     companion object {
         fun fromDomain(eq: EquipmentRecord): EquipmentEntity = EquipmentEntity(
             id = eq.id,
+            workOrderId = eq.workOrderId,
             sequenceNo = eq.sequenceNo,
             tagNumber = eq.tagNumber,
             equipmentName = eq.equipmentName,

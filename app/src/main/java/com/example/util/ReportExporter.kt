@@ -16,6 +16,7 @@ import com.example.model.PartStatus
 import com.example.model.SectionType
 import com.example.model.TemplateFieldDef
 import com.example.model.TemplateSchemaConfig
+import com.example.model.WorkOrderRecord
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -68,10 +69,21 @@ private data class SheetBuildResult(
 
 object ReportExporter {
 
-    fun defaultXlsxFileName(meta: InspectionReportMeta): String {
+    fun defaultXlsxFileName(
+        meta: InspectionReportMeta,
+        workOrder: WorkOrderRecord? = null
+    ): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         val safeProcess = meta.processName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "质检" }
-        return "${safeProcess}_材质成分分析表_$stamp.xlsx"
+        val safeOrder = workOrder?.orderNumber
+            ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            ?.trim()
+            .orEmpty()
+        return if (safeOrder.isNotBlank()) {
+            "${safeOrder}_${safeProcess}_材质成分分析表_$stamp.xlsx"
+        } else {
+            "${safeProcess}_材质成分分析表_$stamp.xlsx"
+        }
     }
 
     /**
@@ -81,12 +93,13 @@ object ReportExporter {
     fun buildTemplateXlsxBytes(
         meta: InspectionReportMeta,
         items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
-        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig()
+        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig(),
+        workOrder: WorkOrderRecord? = null
     ): ByteArray {
         val mediaCounter = intArrayOf(1)
-        val sheet1 = buildEquipmentSheet(meta, items, templateConfig, mediaCounter)
-        val sheet2 = buildInfraSheet(meta, items, templateConfig, mediaCounter)
-        val sheet3Xml = buildActivitySheetXml(meta, items)
+        val sheet1 = buildEquipmentSheet(meta, items, templateConfig, mediaCounter, workOrder)
+        val sheet2 = buildInfraSheet(meta, items, templateConfig, mediaCounter, workOrder)
+        val sheet3Xml = buildActivitySheetXml(meta, items, workOrder)
 
         val drawingOverrides = listOfNotNull(
             sheet1.drawingEntryPath?.let { "/$it" },
@@ -129,11 +142,12 @@ object ReportExporter {
         context: Context,
         meta: InspectionReportMeta,
         items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
-        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig()
+        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig(),
+        workOrder: WorkOrderRecord? = null
     ): Result<ExportedXlsxResult> {
         return try {
-            val bytes = buildTemplateXlsxBytes(meta, items, templateConfig)
-            val fileName = defaultXlsxFileName(meta)
+            val bytes = buildTemplateXlsxBytes(meta, items, templateConfig, workOrder)
+            val fileName = defaultXlsxFileName(meta, workOrder)
             val photoCount = countExportedPhotos(items, templateConfig)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -190,10 +204,11 @@ object ReportExporter {
         uri: Uri,
         meta: InspectionReportMeta,
         items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
-        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig()
+        templateConfig: TemplateSchemaConfig = TemplateSchemaConfig(),
+        workOrder: WorkOrderRecord? = null
     ): Result<Int> {
         return try {
-            val bytes = buildTemplateXlsxBytes(meta, items, templateConfig)
+            val bytes = buildTemplateXlsxBytes(meta, items, templateConfig, workOrder)
             val photoCount = countExportedPhotos(items, templateConfig)
             context.contentResolver.openOutputStream(uri)?.use { os ->
                 os.write(bytes)
@@ -241,7 +256,8 @@ object ReportExporter {
         meta: InspectionReportMeta,
         items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
         templateConfig: TemplateSchemaConfig,
-        mediaCounter: IntArray
+        mediaCounter: IntArray,
+        workOrder: WorkOrderRecord?
     ): SheetBuildResult {
         val activeEqFields = templateConfig.activeEquipmentFields()
         val activeElements = templateConfig.activeElementSymbols()
@@ -262,23 +278,29 @@ object ReportExporter {
         val rows = mutableListOf<SheetRowSpec>()
         val merges = mutableListOf<String>()
 
+        val orderBanner = workOrder?.orderNumber?.takeIf { it.isNotBlank() }?.let { "工单号：$it    |    " }.orEmpty()
         rows.add(
             SheetRowSpec(
                 1,
-                listOf(XlsxCellValue.Text("工序：${meta.processName}    |    ${meta.docTitle}", 1))
+                listOf(XlsxCellValue.Text("${orderBanner}工序：${meta.processName}    |    ${meta.docTitle}", 1))
             )
         )
         merges.add("A1:${lastColLetter}1")
 
+        val orderDetails = listOfNotNull(
+            workOrder?.orderNumber?.takeIf { it.isNotBlank() }?.let { "工单号：$it" },
+            workOrder?.customerName?.takeIf { it.isNotBlank() }?.let { "客户/项目：$it" },
+            workOrder?.inspectorName?.takeIf { it.isNotBlank() }?.let { "质检员：$it" }
+        ).joinToString("   ")
+        val metaLineText = listOfNotNull(
+            orderDetails.takeIf { it.isNotBlank() },
+            "文件编号：${meta.docCode}   版本：${meta.version}   保密等级：${meta.securityLevel}   批准人：${meta.approver}   生效日期：${meta.effectiveDate}"
+        ).joinToString("   |   ")
+
         rows.add(
             SheetRowSpec(
                 2,
-                listOf(
-                    XlsxCellValue.Text(
-                        "文件编号：${meta.docCode}   版本：${meta.version}   保密等级：${meta.securityLevel}   批准人：${meta.approver}   生效日期：${meta.effectiveDate}",
-                        4
-                    )
-                )
+                listOf(XlsxCellValue.Text(metaLineText, 4))
             )
         )
         merges.add("A2:${lastColLetter}2")
@@ -434,7 +456,8 @@ object ReportExporter {
         meta: InspectionReportMeta,
         items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
         templateConfig: TemplateSchemaConfig,
-        mediaCounter: IntArray
+        mediaCounter: IntArray,
+        workOrder: WorkOrderRecord?
     ): SheetBuildResult {
         val activeElements = templateConfig.activeElementSymbols()
         val activeDetailFields = templateConfig.activePartDetailFields()
@@ -451,7 +474,8 @@ object ReportExporter {
         val rows = mutableListOf<SheetRowSpec>()
         val merges = mutableListOf<String>()
 
-        rows.add(SheetRowSpec(1, listOf(XlsxCellValue.Text("工序：${meta.processName}  |  四、设备&部件所处车间单元基建成分分析表", 1))))
+        val orderBanner = workOrder?.orderNumber?.takeIf { it.isNotBlank() }?.let { "工单号：$it  |  " }.orEmpty()
+        rows.add(SheetRowSpec(1, listOf(XlsxCellValue.Text("${orderBanner}工序：${meta.processName}  |  四、设备&部件所处车间单元基建成分分析表", 1))))
         merges.add("A1:${lastColLetter}1")
 
         val groupRow = MutableList<XlsxCellValue>(totalCols) { XlsxCellValue.Text("", 2) }
@@ -565,12 +589,14 @@ object ReportExporter {
 
     private fun buildActivitySheetXml(
         meta: InspectionReportMeta,
-        items: List<Pair<EquipmentRecord, List<ComponentInspection>>>
+        items: List<Pair<EquipmentRecord, List<ComponentInspection>>>,
+        workOrder: WorkOrderRecord?
     ): String {
         val rows = mutableListOf<SheetRowSpec>()
         val merges = mutableListOf<String>()
 
-        rows.add(SheetRowSpec(1, listOf(XlsxCellValue.Text("工序：${meta.processName}  |  二、活动描述 / 工作原理", 1))))
+        val orderBanner = workOrder?.orderNumber?.takeIf { it.isNotBlank() }?.let { "工单号：$it  |  " }.orEmpty()
+        rows.add(SheetRowSpec(1, listOf(XlsxCellValue.Text("${orderBanner}工序：${meta.processName}  |  二、活动描述 / 工作原理", 1))))
         merges.add("A1:F1")
 
         rows.add(

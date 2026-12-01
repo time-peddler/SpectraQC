@@ -38,11 +38,38 @@ interface InspectionDao {
     @Query("DELETE FROM field_candidates WHERE fieldKey = :fieldKey AND value = :value")
     suspend fun deleteCandidate(fieldKey: String, value: String)
 
+    @Query("SELECT * FROM work_orders ORDER BY updatedAt DESC, createdAt DESC")
+    fun observeWorkOrders(): Flow<List<WorkOrderEntity>>
+
+    @Query("SELECT * FROM work_orders ORDER BY updatedAt DESC, createdAt DESC")
+    suspend fun getAllWorkOrdersOnce(): List<WorkOrderEntity>
+
+    @Query("SELECT * FROM work_orders WHERE LOWER(orderNumber) = LOWER(:orderNumber) LIMIT 1")
+    suspend fun findWorkOrderByNumber(orderNumber: String): WorkOrderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWorkOrder(workOrder: WorkOrderEntity)
+
+    @Update
+    suspend fun updateWorkOrder(workOrder: WorkOrderEntity)
+
+    @Query("UPDATE work_orders SET updatedAt = :updatedAt WHERE id = :workOrderId")
+    suspend fun touchWorkOrder(workOrderId: String, updatedAt: Long)
+
+    @Query("DELETE FROM work_orders WHERE id = :workOrderId")
+    suspend fun deleteWorkOrderById(workOrderId: String)
+
     @Query("SELECT * FROM equipments ORDER BY sequenceNo ASC, tagNumber ASC")
     fun observeEquipments(): Flow<List<EquipmentEntity>>
 
+    @Query("SELECT * FROM equipments WHERE workOrderId = :workOrderId ORDER BY sequenceNo ASC, tagNumber ASC")
+    fun observeEquipmentsByWorkOrder(workOrderId: String): Flow<List<EquipmentEntity>>
+
     @Query("SELECT * FROM equipments ORDER BY sequenceNo ASC, tagNumber ASC")
     suspend fun getAllEquipmentsOnce(): List<EquipmentEntity>
+
+    @Query("SELECT * FROM equipments WHERE workOrderId = :workOrderId ORDER BY sequenceNo ASC, tagNumber ASC")
+    suspend fun getEquipmentsByWorkOrderOnce(workOrderId: String): List<EquipmentEntity>
 
     @Query("SELECT * FROM component_parts WHERE equipmentId = :equipmentId ORDER BY sortOrder ASC")
     fun observeParts(equipmentId: String): Flow<List<ComponentPartEntity>>
@@ -82,6 +109,15 @@ interface InspectionDao {
 
     @Query("DELETE FROM equipments WHERE id = :equipmentId")
     suspend fun deleteEquipmentById(equipmentId: String)
+
+    @Query("DELETE FROM equipments WHERE workOrderId = :workOrderId")
+    suspend fun deleteEquipmentsByWorkOrderId(workOrderId: String)
+
+    @Transaction
+    suspend fun deleteWorkOrderCascade(workOrderId: String) {
+        deleteEquipmentsByWorkOrderId(workOrderId)
+        deleteWorkOrderById(workOrderId)
+    }
 
     @Transaction
     suspend fun insertEquipmentWithParts(

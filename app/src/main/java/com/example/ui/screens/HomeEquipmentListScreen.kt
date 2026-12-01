@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
@@ -36,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -61,21 +65,30 @@ import com.example.model.InspectionReportMeta
 import com.example.model.SectionType
 import com.example.model.TemplateSchemaConfig
 import com.example.model.UiState
+import com.example.model.WorkOrderRecord
 import com.example.ui.theme.CobaltNavy
 import com.example.ui.theme.CobaltNavyLight
 
 @Composable
 fun HomeEquipmentListScreen(
     metaState: UiState<InspectionReportMeta>,
+    workOrdersState: UiState<List<WorkOrderRecord>>,
+    activeWorkOrderId: String?,
+    allEquipments: List<EquipmentRecord>,
     equipmentsState: UiState<List<EquipmentRecord>>,
     templateConfig: TemplateSchemaConfig,
     candidatesByField: Map<String, List<String>>,
     isSaving: Boolean,
+    onSelectWorkOrder: (String) -> Unit,
+    onCreateWorkOrder: (orderNumber: String, customerName: String, inspectorName: String, notes: String, onCreated: () -> Unit) -> Unit,
+    onUpdateWorkOrder: (WorkOrderRecord, onUpdated: () -> Unit) -> Unit,
+    onDeleteWorkOrder: (String) -> Unit,
     onOpenEquipment: (EquipmentRecord) -> Unit,
     onOpenTemplateMaintenance: () -> Unit,
     onSaveMeta: (InspectionReportMeta, () -> Unit) -> Unit,
     onDeleteCandidate: (fieldKey: String, value: String) -> Unit,
     onCreateEquipment: (
+        workOrderId: String,
         sequenceNo: Long,
         tagNumber: String,
         equipmentName: String,
@@ -94,12 +107,23 @@ fun HomeEquipmentListScreen(
 ) {
     var showRegisterDialog by remember { mutableStateOf(false) }
     var showEditMetaDialog by remember { mutableStateOf(false) }
+    var showCreateWorkOrderDialog by remember { mutableStateOf(false) }
+    var editWorkOrderTarget by remember { mutableStateOf<WorkOrderRecord?>(null) }
+    var deleteWorkOrderTarget by remember { mutableStateOf<WorkOrderRecord?>(null) }
     var duplicateTarget by remember { mutableStateOf<EquipmentRecord?>(null) }
     var deleteTarget by remember { mutableStateOf<EquipmentRecord?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedSectionFilter by remember { mutableStateOf<SectionType?>(null) }
 
     val currentMeta = (metaState as? UiState.Success)?.data ?: InspectionReportMeta()
+    val workOrders = (workOrdersState as? UiState.Success)?.data.orEmpty()
+    val activeWorkOrder = remember(workOrders, activeWorkOrderId) {
+        workOrders.firstOrNull { it.id == activeWorkOrderId } ?: workOrders.firstOrNull()
+    }
+    val equipmentCountByOrder = remember(allEquipments) {
+        allEquipments.groupingBy { it.workOrderId }.eachCount()
+    }
+
     val equipmentsList = (equipmentsState as? UiState.Success)?.data.orEmpty()
     val nextSequenceNo = (equipmentsList.maxOfOrNull { it.sequenceNo } ?: 0L) + 1L
 
@@ -120,13 +144,15 @@ fun HomeEquipmentListScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showRegisterDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("add_equipment_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "登记新设备")
+            if (activeWorkOrder != null) {
+                FloatingActionButton(
+                    onClick = { showRegisterDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("add_equipment_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "登记新设备")
+                }
             }
         }
     ) { innerPadding ->
@@ -140,94 +166,131 @@ fun HomeEquipmentListScreen(
             item {
                 ProcessHeaderCard(
                     meta = currentMeta,
+                    activeWorkOrder = activeWorkOrder,
                     equipments = equipmentsList,
                     templateConfig = templateConfig,
                     onEditMeta = { showEditMetaDialog = true },
-                    onOpenTemplateMaintenance = onOpenTemplateMaintenance
+                    onOpenTemplateMaintenance = onOpenTemplateMaintenance,
+                    onEditWorkOrder = { activeWorkOrder?.let { editWorkOrderTarget = it } },
+                    onDeleteWorkOrder = { activeWorkOrder?.let { deleteWorkOrderTarget = it } }
                 )
             }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜索位号、设备名称、规格或系统...") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+            if (workOrdersState is UiState.Loading) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+            } else if (activeWorkOrder == null) {
+                item {
+                    WorkOrderEntryGateCard(
+                        existingCount = workOrders.size,
+                        isSaving = isSaving,
+                        onCreateWorkOrder = { orderNo, customer, inspector, notes ->
+                            onCreateWorkOrder(orderNo, customer, inspector, notes) {}
+                        }
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selectedSectionFilter == null,
-                            onClick = { selectedSectionFilter = null },
-                            label = { Text("全部 (${equipmentsList.size})") }
-                        )
-                        FilterChip(
-                            selected = selectedSectionFilter == SectionType.EQUIPMENT,
-                            onClick = { selectedSectionFilter = SectionType.EQUIPMENT },
-                            label = {
-                                Text("设备&部件 (${equipmentsList.count { it.resolvedSectionType == SectionType.EQUIPMENT }})")
-                            }
-                        )
-                        FilterChip(
-                            selected = selectedSectionFilter == SectionType.INFRASTRUCTURE,
-                            onClick = { selectedSectionFilter = SectionType.INFRASTRUCTURE },
-                            label = {
-                                Text("车间基建 (${equipmentsList.count { it.resolvedSectionType == SectionType.INFRASTRUCTURE }})")
-                            }
-                        )
-                    }
                 }
-            }
+            } else {
+                item {
+                    WorkOrderSwitcherBar(
+                        workOrders = workOrders,
+                        activeWorkOrderId = activeWorkOrder.id,
+                        equipmentCountByOrder = equipmentCountByOrder,
+                        onSelectWorkOrder = onSelectWorkOrder,
+                        onNewWorkOrder = { showCreateWorkOrderDialog = true }
+                    )
+                }
 
-            when (equipmentsState) {
-                is UiState.Loading -> {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                    }
-                }
-                is UiState.Error -> {
-                    item {
-                        Surface(
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("搜索位号、设备名称、规格或系统...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
+                            singleLine = true,
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = equipmentsState.message,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(16.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = selectedSectionFilter == null,
+                                onClick = { selectedSectionFilter = null },
+                                label = { Text("全部 (${equipmentsList.size})") }
+                            )
+                            FilterChip(
+                                selected = selectedSectionFilter == SectionType.EQUIPMENT,
+                                onClick = { selectedSectionFilter = SectionType.EQUIPMENT },
+                                label = {
+                                    Text("设备&部件 (${equipmentsList.count { it.resolvedSectionType == SectionType.EQUIPMENT }})")
+                                }
+                            )
+                            FilterChip(
+                                selected = selectedSectionFilter == SectionType.INFRASTRUCTURE,
+                                onClick = { selectedSectionFilter = SectionType.INFRASTRUCTURE },
+                                label = {
+                                    Text("车间基建 (${equipmentsList.count { it.resolvedSectionType == SectionType.INFRASTRUCTURE }})")
+                                }
                             )
                         }
                     }
                 }
-                is UiState.Success -> {
-                    if (filteredEquipments.isEmpty()) {
+
+                when (equipmentsState) {
+                    is UiState.Loading -> {
                         item {
-                            EmptyEquipmentCard(
-                                hasAnyEquipments = equipmentsList.isNotEmpty(),
-                                onRegisterClick = { showRegisterDialog = true }
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
                         }
-                    } else {
-                        items(filteredEquipments, key = { it.id }) { equipment ->
-                            EquipmentListCard(
-                                equipment = equipment,
-                                templateConfig = templateConfig,
-                                onClick = { onOpenEquipment(equipment) },
-                                onDuplicate = { duplicateTarget = equipment },
-                                onDelete = { deleteTarget = equipment }
-                            )
+                    }
+                    is UiState.Error -> {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = equipmentsState.message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    is UiState.Success -> {
+                        if (filteredEquipments.isEmpty()) {
+                            item {
+                                EmptyEquipmentCard(
+                                    workOrderNumber = activeWorkOrder.orderNumber,
+                                    hasAnyEquipments = equipmentsList.isNotEmpty(),
+                                    onRegisterClick = { showRegisterDialog = true }
+                                )
+                            }
+                        } else {
+                            items(filteredEquipments, key = { it.id }) { equipment ->
+                                EquipmentListCard(
+                                    equipment = equipment,
+                                    templateConfig = templateConfig,
+                                    onClick = { onOpenEquipment(equipment) },
+                                    onDuplicate = { duplicateTarget = equipment },
+                                    onDelete = { deleteTarget = equipment }
+                                )
+                            }
                         }
                     }
                 }
@@ -237,7 +300,7 @@ fun HomeEquipmentListScreen(
         }
     }
 
-    if (showRegisterDialog) {
+    if (showRegisterDialog && activeWorkOrder != null) {
         RegisterEquipmentDialog(
             nextSequenceNo = nextSequenceNo,
             templateConfig = templateConfig,
@@ -246,9 +309,66 @@ fun HomeEquipmentListScreen(
             onDeleteCandidate = onDeleteCandidate,
             onDismiss = { showRegisterDialog = false },
             onConfirm = { seq, tag, name, spec, sys, sec, loc, infra, tpl, custom ->
-                onCreateEquipment(seq, tag, name, spec, sys, sec, loc, infra, tpl, custom) { _ ->
+                onCreateEquipment(activeWorkOrder.id, seq, tag, name, spec, sys, sec, loc, infra, tpl, custom) { _ ->
                     showRegisterDialog = false
                 }
+            }
+        )
+    }
+
+    if (showCreateWorkOrderDialog) {
+        WorkOrderFormDialog(
+            initialOrder = null,
+            existingCount = workOrders.size,
+            isSaving = isSaving,
+            onDismiss = { showCreateWorkOrderDialog = false },
+            onConfirm = { orderNo, customer, inspector, notes ->
+                onCreateWorkOrder(orderNo, customer, inspector, notes) {
+                    showCreateWorkOrderDialog = false
+                }
+            }
+        )
+    }
+
+    editWorkOrderTarget?.let { target ->
+        WorkOrderFormDialog(
+            initialOrder = target,
+            existingCount = workOrders.size,
+            isSaving = isSaving,
+            onDismiss = { editWorkOrderTarget = null },
+            onConfirm = { orderNo, customer, inspector, notes ->
+                onUpdateWorkOrder(
+                    target.copy(
+                        orderNumber = orderNo,
+                        customerName = customer,
+                        inspectorName = inspector,
+                        notes = notes
+                    )
+                ) {
+                    editWorkOrderTarget = null
+                }
+            }
+        )
+    }
+
+    deleteWorkOrderTarget?.let { target ->
+        val eqCount = equipmentCountByOrder[target.id] ?: 0
+        AlertDialog(
+            onDismissRequest = { deleteWorkOrderTarget = null },
+            title = { Text("确认删除工单？") },
+            text = {
+                Text("将永久删除工单【${target.orderNumber}】及其下属全部 $eqCount 台设备、零件光谱记录与留存照片。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteWorkOrder(target.id)
+                        deleteWorkOrderTarget = null
+                    }
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteWorkOrderTarget = null }) { Text("取消") }
             }
         )
     }
@@ -302,12 +422,187 @@ fun HomeEquipmentListScreen(
 }
 
 @Composable
+private fun WorkOrderEntryGateCard(
+    existingCount: Int,
+    isSaving: Boolean,
+    onCreateWorkOrder: (orderNumber: String, customerName: String, inspectorName: String, notes: String) -> Unit
+) {
+    val suggested = remember(existingCount) { suggestNextWorkOrderNumber(existingCount) }
+    var orderNumber by remember { mutableStateOf("") }
+    var customerName by remember { mutableStateOf("") }
+    var inspectorName by remember { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Assignment,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+                Column {
+                    Text(
+                        text = "作业前 · 请先输入工单号",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "创建工单后，可在此工单下连续登记多台设备并按工单导出 XLSX 报表",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = orderNumber,
+                onValueChange = { orderNumber = it },
+                label = { Text("工单号*") },
+                placeholder = { Text("如 $suggested") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("entry_work_order_input")
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = customerName,
+                    onValueChange = { customerName = it },
+                    label = { Text("客户/项目 (选填)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = inspectorName,
+                    onValueChange = { inspectorName = it },
+                    label = { Text("质检员 (选填)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.85f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { orderNumber = suggested },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("自动单号")
+                }
+                Button(
+                    onClick = { onCreateWorkOrder(orderNumber, customerName, inspectorName, "") },
+                    enabled = !isSaving && orderNumber.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("entry_create_work_order_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isSaving) "创建中..." else "创建工单并开始质检")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkOrderSwitcherBar(
+    workOrders: List<WorkOrderRecord>,
+    activeWorkOrderId: String,
+    equipmentCountByOrder: Map<String, Int>,
+    onSelectWorkOrder: (String) -> Unit,
+    onNewWorkOrder: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Assignment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "作业工单 (${workOrders.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TextButton(
+                    onClick = onNewWorkOrder,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("new_work_order_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("新建工单")
+                }
+            }
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                workOrders.forEach { order ->
+                    val count = equipmentCountByOrder[order.id] ?: 0
+                    FilterChip(
+                        selected = order.id == activeWorkOrderId,
+                        onClick = { onSelectWorkOrder(order.id) },
+                        label = { Text("${order.orderNumber} (${count}台)") },
+                        modifier = Modifier.testTag("work_order_chip_${order.orderNumber}")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProcessHeaderCard(
     meta: InspectionReportMeta,
+    activeWorkOrder: WorkOrderRecord?,
     equipments: List<EquipmentRecord>,
     templateConfig: TemplateSchemaConfig,
     onEditMeta: () -> Unit,
-    onOpenTemplateMaintenance: () -> Unit
+    onOpenTemplateMaintenance: () -> Unit,
+    onEditWorkOrder: () -> Unit,
+    onDeleteWorkOrder: () -> Unit
 ) {
     val totalParts = equipments.sumOf { it.totalParts }
     val completedParts = equipments.sumOf { it.completedParts }
@@ -327,12 +622,53 @@ private fun ProcessHeaderCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "工序：${meta.processName}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF7DD3FC)
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    if (activeWorkOrder != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "工单 ${activeWorkOrder.orderNumber}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFF7DD3FC),
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onEditWorkOrder
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "编辑当前工单",
+                                    tint = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onDeleteWorkOrder
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "删除当前工单",
+                                    tint = Color.White.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                    } else {
+                        Text(
+                            text = "工序：${meta.processName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF7DD3FC)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
                     Text(
                         text = meta.docTitle,
                         style = MaterialTheme.typography.titleLarge,
@@ -340,10 +676,18 @@ private fun ProcessHeaderCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val subtitleParts = listOfNotNull(
+                        "工序:${meta.processName}",
+                        activeWorkOrder?.customerName?.takeIf { it.isNotBlank() }?.let { "客户:$it" },
+                        activeWorkOrder?.inspectorName?.takeIf { it.isNotBlank() }?.let { "质检:$it" },
+                        "${templateConfig.activeElementSymbols().size}项元素列"
+                    )
                     Text(
-                        text = "${meta.docCode} · ${templateConfig.activeElementSymbols().size} 项元素列",
+                        text = subtitleParts.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f)
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row {
@@ -375,7 +719,7 @@ private fun ProcessHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 KpiPill(
-                    label = "已登记设备",
+                    label = if (activeWorkOrder != null) "本工单设备" else "已登记设备",
                     value = "${equipments.size} 台",
                     modifier = Modifier.weight(1f)
                 )
@@ -580,6 +924,7 @@ private fun EquipmentListCard(
 
 @Composable
 private fun EmptyEquipmentCard(
+    workOrderNumber: String,
     hasAnyEquipments: Boolean,
     onRegisterClick: () -> Unit
 ) {
@@ -602,7 +947,7 @@ private fun EmptyEquipmentCard(
                 modifier = Modifier.size(44.dp)
             )
             Text(
-                text = if (hasAnyEquipments) "没有匹配的设备记录" else "尚未登记任何质检设备",
+                text = if (hasAnyEquipments) "没有匹配的设备记录" else "工单【$workOrderNumber】尚未登记设备",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -610,7 +955,7 @@ private fun EmptyEquipmentCard(
                 text = if (hasAnyEquipments) {
                     "请尝试修改搜索关键词或切换分类筛选。"
                 } else {
-                    "点击下方按钮登记第一台设备（如 11XV-11272A 切断O型球阀），纯离线自动展开 23 项标准零件供逐一打光谱拍照识别。"
+                    "点击下方按钮为工单【$workOrderNumber】登记第一台设备（如 11XV-11272A 切断O型球阀），纯离线自动展开标准零件供逐一拍照识别。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -623,7 +968,7 @@ private fun EmptyEquipmentCard(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("立即登记设备")
+                    Text("登记本工单设备")
                 }
             }
         }
