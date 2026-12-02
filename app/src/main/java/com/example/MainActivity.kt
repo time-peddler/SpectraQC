@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.TableChart
@@ -38,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -60,10 +63,12 @@ import com.example.ui.screens.HomeEquipmentListScreen
 import com.example.ui.screens.PartInspectionScreen
 import com.example.ui.screens.StructuredReportScreen
 import com.example.ui.screens.TemplateMaintenanceScreen
+import com.example.ui.screens.WorkOrderListScreen
 import com.example.ui.theme.SpectraQcTheme
 import com.example.ui.viewmodel.InspectionViewModel
 import kotlinx.coroutines.launch
 
+private const val ROUTE_WORK_ORDERS = "work_orders"
 private const val ROUTE_EQUIPMENTS = "equipments"
 private const val ROUTE_REPORT = "report"
 private const val ROUTE_TEMPLATE_MAINTENANCE = "template_maintenance"
@@ -133,7 +138,21 @@ fun SpectraQcApp() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    val showTopLevelChrome = currentRoute == ROUTE_EQUIPMENTS || currentRoute == ROUTE_REPORT
+    val showTopLevelChrome = currentRoute == ROUTE_WORK_ORDERS ||
+        currentRoute == ROUTE_EQUIPMENTS ||
+        currentRoute == ROUTE_REPORT
+
+    val workOrdersList = (workOrdersState as? UiState.Success)?.data.orEmpty()
+    val activeWorkOrder = remember(workOrdersList, activeWorkOrderId) {
+        workOrdersList.firstOrNull { it.id == activeWorkOrderId } ?: workOrdersList.firstOrNull()
+    }
+
+    fun navigateTopTab(route: String) {
+        navController.navigate(route) {
+            launchSingleTop = true
+            popUpTo(ROUTE_WORK_ORDERS) { saveState = false }
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= Dp(600f)
@@ -142,26 +161,25 @@ fun SpectraQcApp() {
             if (showTopLevelChrome && useNavRail) {
                 NavigationRail {
                     NavigationRailItem(
+                        selected = currentRoute == ROUTE_WORK_ORDERS,
+                        onClick = { navigateTopTab(ROUTE_WORK_ORDERS) },
+                        icon = { Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = "工单管理") },
+                        label = { Text("工单管理") },
+                        modifier = Modifier.testTag("nav_work_orders")
+                    )
+                    NavigationRailItem(
                         selected = currentRoute == ROUTE_EQUIPMENTS,
-                        onClick = {
-                            navController.navigate(ROUTE_EQUIPMENTS) {
-                                launchSingleTop = true
-                                popUpTo(ROUTE_EQUIPMENTS)
-                            }
-                        },
+                        onClick = { navigateTopTab(ROUTE_EQUIPMENTS) },
                         icon = { Icon(Icons.Default.PrecisionManufacturing, contentDescription = "设备台账") },
-                        label = { Text("设备台账") }
+                        label = { Text("设备台账") },
+                        modifier = Modifier.testTag("nav_equipments")
                     )
                     NavigationRailItem(
                         selected = currentRoute == ROUTE_REPORT,
-                        onClick = {
-                            navController.navigate(ROUTE_REPORT) {
-                                launchSingleTop = true
-                                popUpTo(ROUTE_EQUIPMENTS)
-                            }
-                        },
+                        onClick = { navigateTopTab(ROUTE_REPORT) },
                         icon = { Icon(Icons.Default.TableChart, contentDescription = "报表导出") },
-                        label = { Text("报表导出") }
+                        label = { Text("报表导出") },
+                        modifier = Modifier.testTag("nav_report")
                     )
                 }
             }
@@ -175,6 +193,34 @@ fun SpectraQcApp() {
                         TopAppBar(
                             title = { Text("光谱质检 · SpectraQC") },
                             actions = {
+                                if (activeWorkOrder != null && currentRoute != ROUTE_WORK_ORDERS) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .clickable { navigateTopTab(ROUTE_WORK_ORDERS) }
+                                            .testTag("topbar_active_work_order_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Assignment,
+                                                contentDescription = "切换工单",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = activeWorkOrder.orderNumber,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                    }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -192,7 +238,7 @@ fun SpectraQcApp() {
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
-                                            text = "纯离线采集",
+                                            text = "纯离线",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer
                                         )
@@ -206,26 +252,25 @@ fun SpectraQcApp() {
                     if (showTopLevelChrome && !useNavRail) {
                         NavigationBar {
                             NavigationBarItem(
+                                selected = currentRoute == ROUTE_WORK_ORDERS,
+                                onClick = { navigateTopTab(ROUTE_WORK_ORDERS) },
+                                icon = { Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = "工单管理") },
+                                label = { Text("工单管理") },
+                                modifier = Modifier.testTag("nav_work_orders")
+                            )
+                            NavigationBarItem(
                                 selected = currentRoute == ROUTE_EQUIPMENTS,
-                                onClick = {
-                                    navController.navigate(ROUTE_EQUIPMENTS) {
-                                        launchSingleTop = true
-                                        popUpTo(ROUTE_EQUIPMENTS)
-                                    }
-                                },
+                                onClick = { navigateTopTab(ROUTE_EQUIPMENTS) },
                                 icon = { Icon(Icons.Default.PrecisionManufacturing, contentDescription = "设备台账") },
-                                label = { Text("设备台账") }
+                                label = { Text("设备台账") },
+                                modifier = Modifier.testTag("nav_equipments")
                             )
                             NavigationBarItem(
                                 selected = currentRoute == ROUTE_REPORT,
-                                onClick = {
-                                    navController.navigate(ROUTE_REPORT) {
-                                        launchSingleTop = true
-                                        popUpTo(ROUTE_EQUIPMENTS)
-                                    }
-                                },
+                                onClick = { navigateTopTab(ROUTE_REPORT) },
                                 icon = { Icon(Icons.Default.TableChart, contentDescription = "报表导出") },
-                                label = { Text("报表导出") }
+                                label = { Text("报表导出") },
+                                modifier = Modifier.testTag("nav_report")
                             )
                         }
                     }
@@ -238,8 +283,39 @@ fun SpectraQcApp() {
                 ) {
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_EQUIPMENTS
+                        startDestination = ROUTE_WORK_ORDERS
                     ) {
+                        composable(ROUTE_WORK_ORDERS) {
+                            WorkOrderListScreen(
+                                metaState = metaState,
+                                workOrdersState = workOrdersState,
+                                activeWorkOrderId = activeWorkOrderId,
+                                allEquipments = allEquipments,
+                                templateConfig = templateConfig,
+                                isSaving = isSaving,
+                                onOpenWorkOrderEquipments = { order ->
+                                    viewModel.selectWorkOrder(order.id)
+                                    navigateTopTab(ROUTE_EQUIPMENTS)
+                                },
+                                onExportWorkOrderReport = { order ->
+                                    viewModel.selectWorkOrder(order.id)
+                                    viewModel.selectReportWorkOrder(order.id)
+                                    navigateTopTab(ROUTE_REPORT)
+                                },
+                                onCreateWorkOrder = { orderNo, customer, inspector, notes, onDone ->
+                                    viewModel.createWorkOrder(orderNo, customer, inspector, notes, onDone)
+                                },
+                                onUpdateWorkOrder = { order, onDone ->
+                                    viewModel.updateWorkOrder(order, onDone)
+                                },
+                                onDeleteWorkOrder = { orderId -> viewModel.deleteWorkOrder(orderId) },
+                                onOpenTemplateMaintenance = {
+                                    navController.navigate(ROUTE_TEMPLATE_MAINTENANCE)
+                                },
+                                onSaveMeta = { meta, onComplete -> viewModel.saveMeta(meta, onComplete) }
+                            )
+                        }
+
                         composable(ROUTE_EQUIPMENTS) {
                             HomeEquipmentListScreen(
                                 metaState = metaState,

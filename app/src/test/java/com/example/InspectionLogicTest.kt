@@ -410,4 +410,147 @@ class InspectionLogicTest {
             tempPhoto.delete()
         }
     }
+
+    @Test
+    fun workOrderRepositoryCrudAndReportScoping() = kotlinx.coroutines.runBlocking {
+        val dao = FakeInspectionDao()
+        val repo = com.example.data.InspectionRepository(dao)
+
+        val woA = repo.createWorkOrder("WO-2026-001", "项目A", "张工", "首检").getOrThrow()
+        val woB = repo.createWorkOrder("WO-2026-002", "项目B", "李工", "复检").getOrThrow()
+        assertTrue("Duplicate work order number must fail", repo.createWorkOrder("wo-2026-001").isFailure)
+
+        repo.createEquipmentWithTemplate(
+            workOrderId = woA.id,
+            sequenceNo = 1L,
+            tagNumber = "11XV-1001",
+            equipmentName = "切断O型球阀",
+            specModel = "DN80 PN16",
+            systemName = "主系统",
+            sectionType = SectionType.EQUIPMENT,
+            workshopLocation = "",
+            infraType = "",
+            templateType = EquipmentTemplateType.BALL_VALVE_O
+        ).getOrThrow()
+
+        repo.createEquipmentWithTemplate(
+            workOrderId = woB.id,
+            sequenceNo = 1L,
+            tagNumber = "22XV-2001",
+            equipmentName = "通用阀门",
+            specModel = "DN50 PN16",
+            systemName = "辅助系统",
+            sectionType = SectionType.EQUIPMENT,
+            workshopLocation = "",
+            infraType = "",
+            templateType = EquipmentTemplateType.GENERAL_VALVE
+        ).getOrThrow()
+
+        val reportA = repo.fetchEquipmentsWithPartsByWorkOrder(woA.id).getOrThrow()
+        val reportB = repo.fetchEquipmentsWithPartsByWorkOrder(woB.id).getOrThrow()
+        val reportAll = repo.fetchAllEquipmentsWithParts().getOrThrow()
+
+        assertEquals(1, reportA.size)
+        assertEquals("11XV-1001", reportA.first().first.tagNumber)
+        assertEquals(23, reportA.first().second.size)
+        assertEquals(1, reportB.size)
+        assertEquals("22XV-2001", reportB.first().first.tagNumber)
+        assertEquals(8, reportB.first().second.size)
+        assertEquals(2, reportAll.size)
+
+        repo.deleteWorkOrder(woA.id).getOrThrow()
+        assertEquals(1, dao.getAllWorkOrdersOnce().size)
+        assertEquals(woB.id, dao.getAllWorkOrdersOnce().first().id)
+        assertEquals(1, repo.fetchAllEquipmentsWithParts().getOrThrow().size)
+    }
+
+    private class FakeInspectionDao : com.example.data.local.InspectionDao {
+        private var meta: com.example.data.local.ReportMetaEntity? = null
+        private var templateConfig: com.example.data.local.TemplateConfigEntity? = null
+        private val candidates = mutableListOf<com.example.data.local.FieldCandidateEntity>()
+        private val workOrders = mutableListOf<com.example.data.local.WorkOrderEntity>()
+        private val equipments = mutableListOf<com.example.data.local.EquipmentEntity>()
+        private val parts = mutableListOf<com.example.data.local.ComponentPartEntity>()
+
+        override fun observeMeta() = kotlinx.coroutines.flow.flowOf(meta)
+        override suspend fun upsertMeta(meta: com.example.data.local.ReportMetaEntity) { this.meta = meta }
+        override fun observeTemplateConfig() = kotlinx.coroutines.flow.flowOf(templateConfig)
+        override suspend fun getTemplateConfigOnce() = templateConfig
+        override suspend fun upsertTemplateConfig(config: com.example.data.local.TemplateConfigEntity) { templateConfig = config }
+        override fun observeAllCandidates() = kotlinx.coroutines.flow.flowOf(candidates.toList())
+        override suspend fun findCandidate(fieldKey: String, value: String) =
+            candidates.firstOrNull { it.fieldKey == fieldKey && it.value == value }
+        override suspend fun upsertCandidate(candidate: com.example.data.local.FieldCandidateEntity) {
+            candidates.removeAll { it.id == candidate.id }
+            candidates.add(candidate)
+        }
+        override suspend fun deleteCandidate(fieldKey: String, value: String) {
+            candidates.removeAll { it.fieldKey == fieldKey && it.value == value }
+        }
+        override fun observeWorkOrders() = kotlinx.coroutines.flow.flowOf(workOrders.toList())
+        override suspend fun getAllWorkOrdersOnce() = workOrders.toList()
+        override suspend fun findWorkOrderByNumber(orderNumber: String) =
+            workOrders.firstOrNull { it.orderNumber.equals(orderNumber, ignoreCase = true) }
+        override suspend fun insertWorkOrder(workOrder: com.example.data.local.WorkOrderEntity) {
+            workOrders.removeAll { it.id == workOrder.id }
+            workOrders.add(workOrder)
+        }
+        override suspend fun updateWorkOrder(workOrder: com.example.data.local.WorkOrderEntity) = insertWorkOrder(workOrder)
+        override suspend fun touchWorkOrder(workOrderId: String, updatedAt: Long) {
+            val idx = workOrders.indexOfFirst { it.id == workOrderId }
+            if (idx >= 0) workOrders[idx] = workOrders[idx].copy(updatedAt = updatedAt)
+        }
+        override suspend fun deleteWorkOrderById(workOrderId: String) {
+            workOrders.removeAll { it.id == workOrderId }
+        }
+        override fun observeEquipments() = kotlinx.coroutines.flow.flowOf(equipments.toList())
+        override fun observeEquipmentsByWorkOrder(workOrderId: String) =
+            kotlinx.coroutines.flow.flowOf(equipments.filter { it.workOrderId == workOrderId })
+        override suspend fun getAllEquipmentsOnce() = equipments.toList()
+        override suspend fun getEquipmentsByWorkOrderOnce(workOrderId: String) =
+            equipments.filter { it.workOrderId == workOrderId }
+        override fun observeParts(equipmentId: String) =
+            kotlinx.coroutines.flow.flowOf(parts.filter { it.equipmentId == equipmentId })
+        override suspend fun getPartsForEquipmentOnce(equipmentId: String) =
+            parts.filter { it.equipmentId == equipmentId }
+        override suspend fun getAllPartsOnce() = parts.toList()
+        override suspend fun insertEquipment(equipment: com.example.data.local.EquipmentEntity) {
+            equipments.removeAll { it.id == equipment.id }
+            equipments.add(equipment)
+        }
+        override suspend fun insertParts(parts: List<com.example.data.local.ComponentPartEntity>) {
+            parts.forEach { insertPart(it) }
+        }
+        override suspend fun insertPart(part: com.example.data.local.ComponentPartEntity) {
+            parts.removeAll { it.id == part.id }
+            parts.add(part)
+        }
+        override suspend fun updatePart(part: com.example.data.local.ComponentPartEntity) = insertPart(part)
+        override suspend fun updatePartPhotoPath(partId: String, photoPath: String, updatedAt: Long) {
+            val idx = parts.indexOfFirst { it.id == partId }
+            if (idx >= 0) parts[idx] = parts[idx].copy(photoPath = photoPath, updatedAt = updatedAt)
+        }
+        override suspend fun deletePartById(partId: String) { parts.removeAll { it.id == partId } }
+        override suspend fun updateEquipmentTotalParts(equipmentId: String, totalParts: Long, updatedAt: Long) {
+            val idx = equipments.indexOfFirst { it.id == equipmentId }
+            if (idx >= 0) equipments[idx] = equipments[idx].copy(totalParts = totalParts, updatedAt = updatedAt)
+        }
+        override suspend fun updateEquipmentCounts(equipmentId: String, totalParts: Long, completedParts: Long, updatedAt: Long) {
+            val idx = equipments.indexOfFirst { it.id == equipmentId }
+            if (idx >= 0) equipments[idx] = equipments[idx].copy(totalParts = totalParts, completedParts = completedParts, updatedAt = updatedAt)
+        }
+        override suspend fun updateEquipmentCompletedParts(equipmentId: String, completedParts: Long, updatedAt: Long) {
+            val idx = equipments.indexOfFirst { it.id == equipmentId }
+            if (idx >= 0) equipments[idx] = equipments[idx].copy(completedParts = completedParts, updatedAt = updatedAt)
+        }
+        override suspend fun deleteEquipmentById(equipmentId: String) {
+            equipments.removeAll { it.id == equipmentId }
+            parts.removeAll { it.equipmentId == equipmentId }
+        }
+        override suspend fun deleteEquipmentsByWorkOrderId(workOrderId: String) {
+            val ids = equipments.filter { it.workOrderId == workOrderId }.map { it.id }.toSet()
+            equipments.removeAll { it.workOrderId == workOrderId }
+            parts.removeAll { it.equipmentId in ids }
+        }
+    }
 }

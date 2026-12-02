@@ -187,6 +187,21 @@ fun HomeEquipmentListScreen(
                         CircularProgressIndicator()
                     }
                 }
+            } else if (workOrdersState is UiState.Error) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = workOrdersState.message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
             } else if (activeWorkOrder == null) {
                 item {
                     WorkOrderEntryGateCard(
